@@ -149,10 +149,22 @@ export BOCHA_API_KEY=<你的-key>   # 在 https://open.bochaai.com 获取
     "browser": {
       "command": "npx",
       "args": ["-y", "@anthropic/mcp-server-browser-tools"]
+    },
+    "vod-devkit": {
+      "type": "http",
+      "url": "http://127.0.0.1:9528/mcp",
+      "headers": {
+        "X-Vod-Agent-Id": "aishell",
+        "Authorization": "Bearer ${VOD_TOKEN}"
+      }
     }
   }
 }
 ```
+
+stdio 类型以子进程方式拉起；`"type": "http"` / `"sse"` 走 HTTP 连接。
+http/sse 服务可用 `headers` 为每个请求附加固定 HTTP 头——值支持 `${ENV_VAR}`
+引用（加载时展开），token 写环境变量引用即可，磁盘上不落真实值。
 
 MCP 工具在启动时即可用，每次工具调用以卡片形式展示在飞书中。
 

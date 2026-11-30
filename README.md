@@ -149,10 +149,23 @@ Configuration is separate from the connection: `PUT /api/settings/channels/feish
     "browser": {
       "command": "npx",
       "args": ["-y", "@anthropic/mcp-server-browser-tools"]
+    },
+    "vod-devkit": {
+      "type": "http",
+      "url": "http://127.0.0.1:9528/mcp",
+      "headers": {
+        "X-Vod-Agent-Id": "aishell",
+        "Authorization": "Bearer ${VOD_TOKEN}"
+      }
     }
   }
 }
 ```
+
+stdio servers spawn as subprocesses; `"type": "http"` / `"sse"` servers connect
+over HTTP. For http/sse servers, `headers` adds fixed HTTP headers to every
+request — values support `${ENV_VAR}` references, resolved at load time, so
+tokens stay literal on disk.
 
 MCP tools are available to the Feishu bot at startup. Each tool call renders as a card in the chat.
 

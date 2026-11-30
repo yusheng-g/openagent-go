@@ -60,7 +60,7 @@ func connectMcpOne(ctx context.Context, client *mcp.Client, cfg config.McpServer
 		if cfg.URL == "" {
 			return nil, fmt.Errorf("missing url")
 		}
-		return client.ConnectHTTP(ctx, cfg.URL)
+		return client.ConnectHTTPWithHeaders(ctx, cfg.URL, cfg.Headers)
 	default:
 		if cfg.Command == "" {
 			return nil, fmt.Errorf("missing command")
@@ -95,6 +95,10 @@ func convertMcpServers(servers map[string]config.McpServerConfig) []openacpsdk.M
 		for k, v := range c.Env {
 			envVars = append(envVars, openacpsdk.EnvVariable{Name: k, Value: v})
 		}
+		headers := make([]openacpsdk.HttpHeader, 0, len(c.Headers))
+		for k, v := range c.Headers {
+			headers = append(headers, openacpsdk.HttpHeader{Name: k, Value: v})
+		}
 		out = append(out, openacpsdk.McpServer{
 			Name:    name,
 			Type:    c.Type,
@@ -102,6 +106,7 @@ func convertMcpServers(servers map[string]config.McpServerConfig) []openacpsdk.M
 			Args:    c.Args,
 			Env:     envVars,
 			URL:     c.URL,
+			Headers: headers,
 		})
 	}
 	return out

@@ -294,7 +294,12 @@ type McpServerConfig struct {
 	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
-	URL     string            `json:"url,omitempty"`                                      // HTTP/SSE endpoint
+	URL     string            `json:"url,omitempty"` // HTTP/SSE endpoint
+	// Headers are extra HTTP headers sent on every request to a "http"/"sse"
+	// server (auth, routing keys). Values support ${ENV_VAR} references —
+	// resolved by the global ExpandBytes pass like every other config field,
+	// so secrets stay literal on disk.
+	Headers map[string]string `json:"headers,omitempty"`
 	Type    string            `json:"type,omitempty" valid:"enum=stdio|http|sse;case=cs"` // "stdio" (default), "http", "sse"
 }
 
