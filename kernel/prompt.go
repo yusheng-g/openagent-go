@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,8 +17,11 @@ import (
 
 // buildPrompt assembles the full prompt: static context (system prompts,
 // project context) + dynamic context (skills, semantic memory, summary)
-// via the agent's PromptBuilder. The builder's error is surfaced (not
-// silently dropped) — an empty prompt must not silently reach the model.
+// via the agent's PromptBuilder. The default builder places the dynamic
+// block after the working messages (static first / dynamic last) so the
+// growing conversation stays a cacheable prefix. The builder's error is
+// surfaced (not silently dropped) — an empty prompt must not silently
+// reach the model.
 func (rt *Runtime) buildPrompt(ctx context.Context, session openagent.Session, ac *ctxpkg.AgentContext) ([]openagent.Message, error) {
 	// ── Static context (assembled once per run, never changes) ──
 	// Snapshot under the lock: SetSystemPrompts (wasm runtime_set export)
@@ -184,8 +188,16 @@ func buildSkillsSection(skills []openagent.SkillInfo) string {
 	b.WriteString("To load a skill, call the `load_skill` tool with the skill name.\n")
 	for _, s := range skills {
 		b.WriteString("\n### " + s.Name + "\n")
-		for k, v := range s.Frontmatter {
-			fmt.Fprintf(&b, "%s: %v\n", k, v)
+		// Frontmatter keys are emitted in sorted order: map iteration is
+		// randomized, so an unsorted render rewrites the section bytes on
+		// every build and invalidates the prompt-cache prefix.
+		keys := make([]string, 0, len(s.Frontmatter))
+		for k := range s.Frontmatter {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&b, "%s: %v\n", k, s.Frontmatter[k])
 		}
 	}
 	return b.String()
