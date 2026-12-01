@@ -61,7 +61,7 @@ const settingsSchemaDoc = `CONFIG SCHEMA (hot-reloadable groups — object keys 
   },
   "mcp_servers": {                     // OBJECT keyed by server name
     "weather": {"command": "uvx", "args": ["mcp-server-weather"], "env": {"API_KEY": "..."}},
-    "remote1": {"url": "https://...", "type": "http"}
+    "remote1": {"url": "https://...", "type": "http", "headers": {"Authorization": "Bearer ${TOKEN}"}}
   },
   "telemetry": {
     "endpoint": "localhost:4318",      // bare host:port OR full URL "http(s)://..."
@@ -77,6 +77,7 @@ TYPE RULES (type-mismatched writes are REJECTED before save):
 - provider/mcp_servers MUST be objects keyed by name; arrays are rejected.
 - provider.<name>.models: plain string OR object, never bare number.
 - mcp_servers.<name>.type: "stdio" (default) | "http" | "sse" (case-sensitive).
+- mcp_servers.<name>.headers (http/sse only): object of extra HTTP headers sent on every request; values support ${ENV_VAR} (preferred for tokens).
 - log.level: "trace" | "debug" | "info" | "warn" | "error" (case-insensitive).
 - telemetry.protocol: "http" | "grpc" (case-insensitive).
 - default_mode/tui.mode: "auto" | "semi-auto" | "manual" | "plan" (case-sensitive).

@@ -1486,9 +1486,10 @@ func (s *AgentServer) sendMcpServersUpdate(sid openacp.SessionId, conns mcpConns
 func (s *AgentServer) connectOneMCP(ctx context.Context, client *mcp.Client, cfg openacp.McpServer) (*mcp.Session, error) {
 	switch cfg.Type {
 	case "http":
-		return client.ConnectHTTP(ctx, cfg.URL)
+		return client.ConnectHTTPWithHeaders(ctx, cfg.URL, headerMap(cfg.Headers))
 	case "sse":
-		return client.ConnectHTTP(ctx, cfg.URL) // SSE deprecated by MCP spec; treat as HTTP
+		// SSE deprecated by MCP spec; treat as HTTP.
+		return client.ConnectHTTPWithHeaders(ctx, cfg.URL, headerMap(cfg.Headers))
 	default:
 		// stdio (default when Type is empty).
 		envVars := make([]string, len(cfg.Env))
@@ -1497,6 +1498,20 @@ func (s *AgentServer) connectOneMCP(ctx context.Context, client *mcp.Client, cfg
 		}
 		return client.ConnectStdioWithEnv(ctx, cfg.Command, cfg.Args, envVars)
 	}
+}
+
+// headerMap converts the protocol's []HttpHeader into the map form
+// ConnectHTTPWithHeaders takes. Nil for an empty slice — a nil map keeps
+// ConnectHTTP's zero-config behavior.
+func headerMap(hs []openacp.HttpHeader) map[string]string {
+	if len(hs) == 0 {
+		return nil
+	}
+	m := make(map[string]string, len(hs))
+	for _, h := range hs {
+		m[h.Name] = h.Value
+	}
+	return m
 }
 
 // mergeMcpServers merges settings-declared MCP servers with client-advertised

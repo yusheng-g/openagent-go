@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -145,14 +146,47 @@ func (c *Client) connectStdioInternal(ctx context.Context, command string, args 
 
 // ConnectHTTP connects to an MCP server over HTTP/SSE.
 func (c *Client) ConnectHTTP(ctx context.Context, endpoint string) (*Session, error) {
+	return c.ConnectHTTPWithHeaders(ctx, endpoint, nil)
+}
+
+// ConnectHTTPWithHeaders is [ConnectHTTP] plus fixed headers sent on every
+// request to the server (initialize POST, JSON-RPC POSTs, standalone SSE GET,
+// session DELETE). ${ENV_VAR} references in header values are resolved by the
+// config layer before this point — no expansion happens here.
+func (c *Client) ConnectHTTPWithHeaders(ctx context.Context, endpoint string, headers map[string]string) (*Session, error) {
 	transport := &mcpsdk.StreamableClientTransport{
 		Endpoint: endpoint,
+	}
+	if len(headers) > 0 {
+		transport.HTTPClient = &http.Client{Transport: headerTransport{headers: headers}}
 	}
 	sess, err := c.inner.Connect(ctx, transport, nil)
 	if err != nil {
 		return nil, fmt.Errorf("mcp connect http: %w", err)
 	}
 	return &Session{inner: sess}, nil
+}
+
+// headerTransport is an http.RoundTripper that injects a fixed header set on
+// every request. It wraps the default transport so all other behavior (TLS,
+// proxies, pooling) is unchanged.
+type headerTransport struct {
+	headers map[string]string
+	base    http.RoundTripper
+}
+
+func (t headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	// Clone deep-copies the header map, so Set never mutates the caller's
+	// request; the original context (with its cancellation) is preserved.
+	clone := req.Clone(req.Context())
+	for k, v := range t.headers {
+		clone.Header.Set(k, v)
+	}
+	return base.RoundTrip(clone)
 }
 
 // ConnectTransport connects using a custom MCP transport.

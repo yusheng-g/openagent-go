@@ -357,6 +357,30 @@ func decorateAPIError(decorator openagent.APIErrorDecorator, baseURL, modelID st
 
 // ── openagent → SDK ──
 
+// cacheReadTokens reads the cache-hit count out of a usage block, in both
+// wire dialects a backend may use: the OpenAI style
+// (prompt_tokens_details.cached_tokens, already decoded by the SDK) and
+// the DeepSeek style (top-level prompt_cache_hit_tokens), which some
+// gateways and DeepSeek-derived backends report exclusively. Without the
+// fallback every hit on such a backend reads as zero.
+func cacheReadTokens(u openaisdk.CompletionUsage) int {
+	if n := u.PromptTokensDetails.CachedTokens; n > 0 {
+		return int(n)
+	}
+	raw := u.RawJSON()
+	if raw == "" {
+		return 0
+	}
+	var deepseek struct {
+		PromptCacheHitTokens int64 `json:"prompt_cache_hit_tokens"`
+	}
+	if json.Unmarshal([]byte(raw), &deepseek) != nil {
+		return 0
+	}
+	return int(deepseek.PromptCacheHitTokens)
+}
+
+// toSDKMessages converts openagent messages to SDK message params.
 func toSDKMessages(msgs []openagent.Message) []openaisdk.ChatCompletionMessageParamUnion {
 	out := make([]openaisdk.ChatCompletionMessageParamUnion, 0, len(msgs))
 	for _, m := range msgs {
@@ -515,7 +539,7 @@ func toResponse(c *openaisdk.ChatCompletion) *openagent.ChatCompletionResponse {
 			PromptTokens:     int(c.Usage.PromptTokens),
 			CompletionTokens: int(c.Usage.CompletionTokens),
 			TotalTokens:      int(c.Usage.TotalTokens),
-			CacheReadTokens:  int(c.Usage.PromptTokensDetails.CachedTokens),
+			CacheReadTokens:  cacheReadTokens(c.Usage),
 		}
 	}
 	return resp
@@ -580,7 +604,7 @@ func toStreamChunk(c openaisdk.ChatCompletionChunk) openagent.StreamChunk {
 			PromptTokens:     int(c.Usage.PromptTokens),
 			CompletionTokens: int(c.Usage.CompletionTokens),
 			TotalTokens:      int(c.Usage.TotalTokens),
-			CacheReadTokens:  int(c.Usage.PromptTokensDetails.CachedTokens),
+			CacheReadTokens:  cacheReadTokens(c.Usage),
 		}
 	}
 	for _, choice := range c.Choices {
