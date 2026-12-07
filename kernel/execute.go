@@ -77,12 +77,20 @@ func (rt *Runtime) executeTools(ctx context.Context, session openagent.Session, 
 	// Phase 2: execute approved tools concurrently as jobs, then collect
 	// in call order (ordering preserved, execution parallel).
 	handles := make([]execution.ExecutionHandle, len(calls))
+	starts := make([]time.Time, len(calls))
 	for i, call := range calls {
 		if !approved[i] {
 			continue
 		}
 		rt.state.RecordExecution(call.ID, call.Function.Name, "running", time.Now())
-		rt.logEvent(ctx, session.ID, eventbus.EventToolCall, call.Function.Name, map[string]string{"call_id": call.ID})
+		// The tool.call event carries the arguments too: a trace replay
+		// must be able to answer "what did the model ask for", not just
+		// "which tool". Redaction happens downstream.
+		rt.logEvent(ctx, session.ID, eventbus.EventToolCall, map[string]any{
+			"name":      call.Function.Name,
+			"arguments": call.Function.Arguments,
+		}, map[string]string{"call_id": call.ID})
+		starts[i] = time.Now()
 		handles[i] = rt.execution.Start(ctx, session, call, ch)
 	}
 	for i, h := range handles {
@@ -112,14 +120,31 @@ func (rt *Runtime) executeTools(ctx context.Context, session openagent.Session, 
 				}
 			}
 			rt.state.RecordExecution(calls[i].ID, calls[i].Function.Name, "cancelled", time.Time{})
-			rt.logEvent(ctx, session.ID, eventbus.EventToolResult, results[i].Content, map[string]string{"call_id": calls[i].ID})
+			rt.logToolResult(ctx, session.ID, calls[i].ID, results[i], starts[i])
 			continue
 		}
 		results[i] = h.Output()
 		rt.state.RecordExecution(calls[i].ID, calls[i].Function.Name, "done", time.Time{})
-		rt.logEvent(ctx, session.ID, eventbus.EventToolResult, results[i].Content, map[string]string{"call_id": calls[i].ID})
+		rt.logToolResult(ctx, session.ID, calls[i].ID, results[i], starts[i])
 	}
 	return results
+}
+
+// logToolResult records a tool.result event with its wall-clock duration
+// measured from the batch start stamp (queue wait inside a concurrent
+// batch included — the real cost the run paid for this tool), plus the
+// structured outcome facts: failures live in Result.Error (Content is
+// often empty for failed calls), and oversized results carry the
+// truncation marker and the on-disk artifact reference.
+func (rt *Runtime) logToolResult(ctx context.Context, sessionID, callID string, msg openagent.Message, start time.Time) {
+	rt.logEventEx(ctx, sessionID, eventbus.EventToolResult, msg.Content, map[string]string{"call_id": callID}, func(e *eventbus.Event) {
+		e.DurationMS = time.Since(start).Milliseconds()
+		if msg.Result != nil {
+			e.Error = msg.Result.Error
+			e.Truncated = msg.Result.Truncated
+			e.FileRef = msg.Result.FileRef
+		}
+	})
 }
 
 // toolDef resolves a tool name to its FunctionDefinition (built-in or

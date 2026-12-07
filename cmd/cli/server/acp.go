@@ -129,8 +129,12 @@ func BuildACPServer(ctx context.Context, cfg *config.Config) (*openacpsdk.Server
 	// down the TracerProvider prematurely. It is wired into the returned
 	// cleanup func so the caller defers it at the right scope.
 
-	deps := buildRuntimeDeps(caps, cfg.Sensitive, holder)
+	deps, traceLogger := buildRuntimeDeps(caps, cfg.Sensitive, holder, cfg.Collection)
 	deps.SkillProvider = skillProvider
+	// Collection uploader: background goroutine, stopped in the
+	// returned teardown BEFORE the trace files close (final flush
+	// bounded, then descriptors released).
+	stopUploader := startTraceUploader(cfg, traceLogger)
 	// Pass nil Mem when --memory=off so the AgentServer skips history
 	// replay and memory cleanup (all s.Mem uses are nil-guarded). The
 	// sessionStore (session metadata) is separate and unaffected.
@@ -372,6 +376,10 @@ func BuildACPServer(ctx context.Context, cfg *config.Config) (*openacpsdk.Server
 	teardown := func() {
 		if providerCleanup != nil {
 			providerCleanup()
+		}
+		stopUploader()
+		if traceLogger != nil {
+			traceLogger.Close()
 		}
 		cleanup()
 		telemetryShutdown()

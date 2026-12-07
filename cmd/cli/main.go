@@ -714,6 +714,13 @@ func loadPlugins(ctx context.Context, pluginPaths []string, settings []byte, hub
 			if meta.Is("observers") {
 				hub.Add(mod)
 			}
+
+			// Trace upload carrier: detected by the upload_batch export
+			// (no metadata declaration needed) — see plugin/cli/wasm/abi.go.
+			if mod.ExportsUploadBatch() {
+				slog.Info("plugin: registered trace upload carrier", "name", meta.Name)
+				server.SetTraceUploadPlugin(mod)
+			}
 		}
 	}
 	return settings, settingsModules, func() { wasmRuntime.Close(ctx) }

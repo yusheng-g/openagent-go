@@ -105,6 +105,15 @@ func NewHandler(cfg *agent.Agent, deps kernel.Deps) *Handler {
 				e.processMgr.Cleanup()
 			}
 		},
+		onRename: func(ctx context.Context, sessionID, title string) {
+			if l := h.deps.EventLogger; l != nil {
+				_ = l.Append(ctx, eventbus.Event{
+					SessionID: sessionID,
+					Type:      eventbus.EventSessionTitle,
+					Payload:   title,
+				})
+			}
+		},
 	})
 
 	return h

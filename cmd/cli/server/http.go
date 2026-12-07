@@ -87,7 +87,14 @@ func RunREST(ctx context.Context, cfg *config.Config) error {
 	}
 	defer telemetryShutdown()
 
-	deps := buildRuntimeDeps(caps, cfg.Sensitive, holder)
+	deps, traceLogger := buildRuntimeDeps(caps, cfg.Sensitive, holder, cfg.Collection)
+	if traceLogger != nil {
+		defer traceLogger.Close()
+	}
+	// Uploader stop must run BEFORE the file close (LIFO): stop drains
+	// the final flush, then Close releases the descriptors.
+	stopUploader := startTraceUploader(cfg, traceLogger)
+	defer stopUploader()
 	deps.Tools = tools
 	deps.SkillProvider = skillProvider
 	if caps.OnMemory() {

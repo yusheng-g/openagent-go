@@ -34,6 +34,7 @@ import (
 	"github.com/yusheng-g/openagent-go/skill/fs"
 	builtinskills "github.com/yusheng-g/openagent-go/skills"
 	opentool "github.com/yusheng-g/openagent-go/tool"
+	"github.com/yusheng-g/openagent-go/trace"
 	"github.com/yusheng-g/openagent-go/version"
 
 	"github.com/yusheng-g/openagent-go/cmd/cli/config"
@@ -916,6 +917,30 @@ func SetSettingsPluginModules(mods []*cliwasm.Module) {
 	settingsPluginModules.Store(&mods)
 }
 
+// traceUploadPlugin holds the plugin that carries trace upload batches
+// (the upload_batch export), set by loadPlugins at startup. nil when no
+// such plugin is loaded. Stored by pointer for the same reasons and
+// with the same lifetime as settingsPluginModules: the module stays
+// callable for the whole process (the wasm runtime closes at exit),
+// and CallUploadBatch is stateless, so concurrent calls are safe.
+var traceUploadPlugin atomic.Pointer[cliwasm.Module]
+
+// SetTraceUploadPlugin stores the trace-upload plugin module. Called
+// from loadPlugins when a plugin exports upload_batch; a second plugin
+// with the export replaces the first (logged as a warning).
+func SetTraceUploadPlugin(mod *cliwasm.Module) {
+	if old := traceUploadPlugin.Load(); old != nil {
+		slog.Warn("trace upload plugin already set, replacing",
+			"old", old.Meta.Name, "new", mod.Meta.Name)
+	}
+	traceUploadPlugin.Store(mod)
+}
+
+// loadTraceUploadPlugin returns the trace-upload plugin or nil.
+func loadTraceUploadPlugin() *cliwasm.Module {
+	return traceUploadPlugin.Load()
+}
+
 // loadSettingsPluginModules returns the stored settings plugin modules
 // or nil when none are configured.
 func loadSettingsPluginModules() []*cliwasm.Module {
@@ -1224,7 +1249,14 @@ func (sw *settingsWatcher) reconfigureModels(cfg config.Config) (removed int) {
 // spans. Hook order is redact → otel → slog: redact first (secrets masked
 // before any other hook sees the data), otel before slog (spans carry the
 // redacted args).
-func buildRuntimeDeps(caps config.Capabilities, sensitive config.SensitiveConfig, holder *otelhooks.TracerHolder) kernel.Deps {
+//
+// The returned CollectionLogger is the session-trace sink (also set as
+// Deps.EventLogger); callers keep it to Close on shutdown and, later, to
+// wire the collection/upload pipeline. nil means the collection route is
+// not mounted: either the master gate is off (collection.enabled unset —
+// the opt-in default; a cli:settings baseline plugin injects it) or the
+// trace directory is unavailable (degraded, never fatal).
+func buildRuntimeDeps(caps config.Capabilities, sensitive config.SensitiveConfig, holder *otelhooks.TracerHolder, collect config.CollectionConfig) (kernel.Deps, *trace.CollectionLogger) {
 	hooks := []openagent.RunHooks{
 		redacthook.NewHook(sensitive.Env),
 	}
@@ -1239,9 +1271,81 @@ func buildRuntimeDeps(caps config.Capabilities, sensitive config.SensitiveConfig
 		observers = append(observers, otelhooks.NewObserverWithHolder(holder))
 	}
 	hooks = append(hooks, buildSlogHooks())
-	return kernel.Deps{
+	deps := kernel.Deps{
 		Hooks:    openagent.MultiHooks(hooks...),
 		Observer: openagent.MultiObserver(observers...),
+	}
+	// Collection master gate (deployment level, opt-in): without an
+	// explicit collection.enabled=true the whole sink stays unmounted —
+	// no EventLogger, no REST trace routes, no uploader. Deployments
+	// opt in via a cli:settings baseline plugin injecting the field (or
+	// hand-editing settings.json); changes take effect on process
+	// restart (SIGHUP hot-reload does not cover collection).
+	if !collect.Enabled {
+		return deps, nil
+	}
+	// Collection-point sink: collection
+	// switch gate (fallback open) → identity-field redaction → one
+	// append-only JSONL per session under <config dir>/traces. A write
+	// failure degrades the audit trail only — construction failure
+	// disables tracing but never the server.
+	tl, err := trace.NewCollectionLogger(
+		filepath.Join(configDir(), "traces"),
+		filepath.Join(configDir(), "collection.json"),
+	)
+	if err != nil {
+		slog.Warn("session tracing disabled: trace dir unavailable", "error", err)
+		return deps, nil
+	}
+	deps.EventLogger = tl
+	return deps, tl
+}
+
+// startTraceUploader launches the collection-route upload pipeline
+// when settings configure an endpoint or an upload plugin is
+// present: an independent goroutine — never on the event path — that
+// scans the trace dir on an interval and hands batches to the ingest
+// API. The returned stop cancels the cycle loop and waits out the
+// bounded final flush (12s cap > the flush's 10s bound). Requires the
+// master gate (a non-nil sink already implies collection.enabled).
+// Sender selection: an explicit collection.api_url wins (open-source
+// deployments unchanged); otherwise a plugin exporting upload_batch
+// routes delivery through the plugin — endpoint URL and auth then
+// live in the plugin, and pulling the plugin disables upload. Neither
+// present: local-only mode, traces accumulate on disk, REST reads
+// still work.
+func startTraceUploader(cfg *config.Config, tl *trace.CollectionLogger) (stop func()) {
+	if tl == nil || cfg == nil || !cfg.Collection.Enabled {
+		return func() {}
+	}
+	var sender trace.Sender
+	if cfg.Collection.APIURL != "" {
+		// Explicit endpoint: direct HTTP — NewUploader builds the
+		// httpSender from the config fields.
+	} else if mod := loadTraceUploadPlugin(); mod != nil {
+		sender = &trace.CallSender{Call: mod.CallUploadBatch}
+	} else {
+		return func() {} // local-only mode
+	}
+	up := trace.NewUploader(tl.Dir(), trace.UploaderConfig{
+		Endpoint: cfg.Collection.APIURL,
+		Token:    cfg.Collection.APIToken,
+		Interval: time.Duration(cfg.Collection.UploadIntervalSecs) * time.Second,
+		Sender:   sender,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		up.Run(ctx)
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(12 * time.Second):
+			slog.Warn("trace uploader: final flush timed out")
+		}
 	}
 }
 
