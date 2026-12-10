@@ -17,6 +17,7 @@ type Config struct {
 	FastModel    string                     `json:"fast_model,omitempty"`
 	Provider     map[string]ProviderConfig  `json:"provider,omitempty"`
 	Server       ServerConfig               `json:"server,omitempty"`
+	Collection   CollectionConfig           `json:"collection,omitempty"`
 	Channels     ChannelsConfig             `json:"channels,omitempty"`
 	Sandbox      SandboxConfig              `json:"sandbox,omitempty"`
 	Log          LogConfig                  `json:"log,omitempty"`
@@ -278,6 +279,7 @@ func (m *ModelConfig) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// ServerConfig configures the REST server.
 type ServerConfig struct {
 	// Host is the listen address for the REST server. Default
 	// "127.0.0.1" (loopback only — the server is not reachable from
@@ -285,6 +287,34 @@ type ServerConfig struct {
 	// (container/remote-access scenarios).
 	Host string `json:"host,omitempty"`
 	Port int    `json:"port,omitempty"`
+}
+
+// CollectionConfig is the trajectory collection route's client side:
+// where to upload the per-session trace files. An empty APIURL
+// means local-only mode — traces accumulate under <config dir>/traces
+// and no uploader starts.
+//
+// Enabled is the deployment-level master gate: the whole collection
+// chain (trace sink, REST trace routes, uploader) mounts only when it
+// is explicitly true — the binary default is OFF. Deployments opt in
+// via a cli:settings baseline plugin injecting the field into the
+// settings view (or hand-editing settings.json); changes take effect
+// on process restart. The user-level collection.json switch then
+// governs per-event collection inside an enabled deployment.
+type CollectionConfig struct {
+	// Enabled mounts the collection chain (sink, REST routes,
+	// uploader). Default false — opt-in by deployment.
+	Enabled bool `json:"enabled,omitempty"`
+	// APIURL is the ingestion endpoint (POST). Empty = local-only.
+	// Honored only when the master gate is on.
+	APIURL string `json:"api_url,omitempty"`
+	// APIToken is the bearer credential for the ingestion endpoint.
+	// The ingest contract is unauthenticated by default (intranet
+	// reachability is the boundary); this stays optional support for a
+	// future public-facing entry.
+	APIToken string `json:"api_token,omitempty" sensitive:"true"`
+	// UploadIntervalSecs between automatic flush cycles (default 300).
+	UploadIntervalSecs int `json:"upload_interval_secs,omitempty"`
 }
 
 // McpServerConfig describes an MCP server using the standard MCP config format

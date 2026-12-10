@@ -24,6 +24,12 @@ import "strings"
 // Plugin may import from host: keyring_get/set/delete, exec_command,
 // http_request, fs_read, fs_write, fs_readdir, log_info/warn/error,
 // env_*, utc_now.
+//
+// Trace-upload plugins also export:
+//   upload_batch(input_ptr, input_len) → uint64(ptr, len)
+//     input is the trace upload envelope JSON, output is the status
+//     JSON — see trace/sender.go. Capability is detected by this
+//     export's presence; no metadata declaration is required.
 
 const PluginCLIPrefix = "cli:"
 

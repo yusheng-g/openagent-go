@@ -30,6 +30,9 @@ type sessionHooks[E sessionEntry] struct {
 	fillDetail func(e E, detail *SessionDetail)
 	onDelete   func(e E)
 	cleanupDir func(sessionID string)
+	// onRename records a title change (session.title trace event). nil
+	// for entry types that don't trace (orchestrate, team).
+	onRename func(ctx context.Context, sessionID, title string)
 }
 
 // ── sessionManager ──
@@ -274,6 +277,9 @@ func (sm *sessionManager[E]) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sm.syncMeta(inf)
+	if sm.hooks.onRename != nil && body.Title != "" {
+		sm.hooks.onRename(r.Context(), id, body.Title)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(*inf)

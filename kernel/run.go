@@ -109,6 +109,17 @@ func (rt *Runtime) run(ctx context.Context, session openagent.Session, prefix []
 		}
 	}()
 
+	// run.error: one audit event for every failed or cancelled run,
+	// regardless of which node returned the error (guard.in, prompt
+	// build, model call, tripwire, cancellation). Registered after the
+	// OnAgentEnd defer so it fires first (LIFO): the terminal error is on
+	// the trace before any hook reacts to it.
+	defer func() {
+		if runErr != nil {
+			rt.logEvent(ctx, session.ID, eventbus.EventRunError, runErr.Error(), nil)
+		}
+	}()
+
 	// Guard.in BEFORE persisting the input: a blocked input must never
 	// reach the store — it would be re-read into the model's context next
 	// turn (same principle as the guard.out comment below).
@@ -126,6 +137,16 @@ func (rt *Runtime) run(ctx context.Context, session openagent.Session, prefix []
 	// Append initial user input to memory.
 	rt.commit(ctx, session, input)
 	rt.logEvent(ctx, session.ID, eventbus.EventUserInput, input.Content, nil)
+	// session.facts: one event per run carrying the session-level
+	// context a trajectory replay needs (cwd, model selection).
+	// Emitted after the input so line 1 stays the user's message for
+	// single-run sessions; consumers take first-seen (or per-run, for
+	// model switches mid-conversation).
+	rt.logEvent(ctx, session.ID, eventbus.EventSessionFacts, map[string]any{
+		"cwd":      session.Cwd,
+		"model_id": session.ModelID,
+		"provider": session.Provider,
+	}, nil)
 
 	var workingMessages []openagent.Message
 	var ac *ctxpkg.AgentContext
@@ -161,7 +182,7 @@ func (rt *Runtime) run(ctx context.Context, session openagent.Session, prefix []
 			// Orphan cleanup: incomplete assistant tool_calls groups.
 			workingMessages = ctxpkg.TrimOrphanToolCalls(workingMessages)
 			rt.compressed = ci.compressed
-			rt.emitCompactionResult(ctx, ch, ci, "compaction failed")
+			rt.emitCompactionResult(ctx, session.ID, ch, ci, "compaction failed")
 			// ② Prompt build (turn 1: prefix + input).
 			promptMsgs := append(append([]openagent.Message{}, prefix...), input)
 			workingMessages = append(workingMessages, promptMsgs...)
@@ -206,7 +227,7 @@ func (rt *Runtime) run(ctx context.Context, session openagent.Session, prefix []
 				workingMessages = ensureValidWorkingSet(messages)
 				workingMessages = ctxpkg.TrimOrphanToolCalls(workingMessages)
 				rt.compressed = ci.compressed
-				rt.emitCompactionResult(ctx, ch, ci, "tool-turn compaction failed")
+				rt.emitCompactionResult(ctx, session.ID, ch, ci, "tool-turn compaction failed")
 			}
 		}
 
@@ -249,6 +270,13 @@ func (rt *Runtime) run(ctx context.Context, session openagent.Session, prefix []
 			}
 		}
 		req := rt.buildModelRequest(session, prompt)
+		// tools.snapshot at the same point the request is built: the
+		// model sees this turn's tool set here. Per-turn snapshot,
+		// content-hash deduped — an unchanged set between adjacent
+		// turns is not re-logged. The tool set can change mid-run
+		// (plan-mode transitions, session tools added between turns),
+		// so a run-start-only snapshot would miss those.
+		rt.logToolsSnapshot(ctx, session.ID)
 		lastReq = req
 
 		// Trace: dump the exact request sent to the model — every message's
@@ -347,7 +375,18 @@ func (rt *Runtime) run(ctx context.Context, session openagent.Session, prefix []
 		result.Messages = append(result.Messages, choice)
 		workingMessages = append(workingMessages, choice)
 		rt.commit(ctx, session, choice)
-		rt.logEvent(ctx, session.ID, eventbus.EventAssistantMessage, choice.Content, nil)
+		rt.logEventEx(ctx, session.ID, eventbus.EventAssistantMessage, choice.Content, nil, func(e *eventbus.Event) {
+			e.Model = req.Model
+			if resp.Usage.TotalTokens > 0 {
+				e.Usage = &resp.Usage
+			}
+			// mStart wraps the whole model call — retries and streaming
+			// included — matching the StageModelCall observer's duration
+			// semantics (real per-turn model latency).
+			e.DurationMS = time.Since(mStart).Milliseconds()
+			e.Reasoning = choice.ReasoningContent
+			e.FinishReason = finishReason
+		})
 
 		// No tool calls: stop.
 		if len(choice.ToolCalls) == 0 {
@@ -433,18 +472,29 @@ func (rt *Runtime) run(ctx context.Context, session openagent.Session, prefix []
 
 // logEvent records an audit event (no-op without a logger).
 func (rt *Runtime) logEvent(ctx context.Context, sessionID string, typ eventbus.EventType, payload any, meta map[string]string) {
+	rt.logEventEx(ctx, sessionID, typ, payload, meta, nil)
+}
+
+// logEventEx is logEvent with an optional enrich hook: after the common
+// stamping, enrich can set the typed detail fields (Model/Usage/DurationMS)
+// that the plain helper has no parameters for.
+func (rt *Runtime) logEventEx(ctx context.Context, sessionID string, typ eventbus.EventType, payload any, meta map[string]string, enrich func(*eventbus.Event)) {
 	if rt.deps.EventLogger == nil {
 		return
 	}
 	ri := openagent.RunInfoFromContext(ctx)
-	rt.deps.EventLogger.Append(ctx, eventbus.Event{
+	evt := eventbus.Event{
 		SessionID: sessionID,
 		Type:      typ,
 		Payload:   payload,
 		Metadata:  meta,
 		RunID:     ri.RunID,
 		TurnID:    ri.TurnID,
-	})
+	}
+	if enrich != nil {
+		enrich(&evt)
+	}
+	rt.deps.EventLogger.Append(ctx, evt)
 }
 
 // chSend is a cancellable blocking event send (bounded backpressure):
@@ -474,10 +524,24 @@ func chSend(ctx context.Context, ch chan<- openagent.StreamEvent, ev openagent.S
 // On failure it names the error and notes the degraded tail-trim fallback
 // prepare.go already applied, so the user understands why older history
 // is absent from this turn's prompt.
-func (rt *Runtime) emitCompactionResult(ctx context.Context, ch chan<- openagent.StreamEvent, ci compactionInfo, slogMsg string) {
+func (rt *Runtime) emitCompactionResult(ctx context.Context, sessionID string, ch chan<- openagent.StreamEvent, ci compactionInfo, slogMsg string) {
 	if !ci.attempted {
 		return
 	}
+	// One session.compact audit event per attempted pass — success or
+	// failure — so a trace replay can locate every point where history
+	// left the model's working set.
+	payload := map[string]any{
+		"messages":       ci.count,
+		"freed_tokens":   ci.freedTokens,
+		"from":           ci.from,
+		"to":             ci.to,
+		"summary_tokens": ci.summaryTokens,
+	}
+	if ci.err != nil {
+		payload["error"] = ci.err.Error()
+	}
+	rt.logEvent(ctx, sessionID, eventbus.EventSessionCompact, payload, nil)
 	if ci.err != nil {
 		slog.Error(slogMsg, "error", ci.err)
 		chSend(ctx, ch, openagent.StreamEvent{

@@ -41,6 +41,20 @@ func (m *Module) CallInit(ctx context.Context, settingsJSON []byte) ([]byte, err
 	return wasmhost.CallWithInput(ctx, m.Mod, "init", settingsJSON)
 }
 
+// ExportsUploadBatch reports whether the plugin can carry trace upload
+// batches (the upload_batch export below).
+func (m *Module) ExportsUploadBatch() bool {
+	return m.Mod.ExportedFunction("upload_batch") != nil
+}
+
+// CallUploadBatch hands one upload batch to the plugin's upload_batch
+// export. Input is the trace upload envelope JSON (manifest fields +
+// body base64); output is the status JSON — see trace/sender.go for
+// the contract. Concurrent calls are safe (stateless ABI helper).
+func (m *Module) CallUploadBatch(ctx context.Context, input []byte) ([]byte, error) {
+	return wasmhost.CallWithInput(ctx, m.Mod, "upload_batch", input)
+}
+
 func (m *Module) ReadCommands(ctx context.Context) ([]CommandDef, error) {
 	if m.Mod.ExportedFunction("commands") == nil {
 		return nil, nil

@@ -21,6 +21,7 @@ import (
 	openacp "github.com/yusheng-g/openagent-go/acp/sdk"
 	"github.com/yusheng-g/openagent-go/agent"
 	ctxpkg "github.com/yusheng-g/openagent-go/context"
+	"github.com/yusheng-g/openagent-go/eventbus"
 	"github.com/yusheng-g/openagent-go/governance"
 	"github.com/yusheng-g/openagent-go/kernel"
 	"github.com/yusheng-g/openagent-go/mcp"
@@ -2609,6 +2610,8 @@ func (s *AgentServer) OnPrompt(ctx context.Context, req openacp.PromptRequest, s
 		ID:       string(req.SessionID),
 		ModelID:  modelID,
 		Provider: providerID,
+		// Trace session.facts context: the wiring layer owns the cwd.
+		Cwd: ss.cwd,
 		// Carry the resolved Model instance so downstream consumers
 		// (RunHooks via SessionFromContext, e.g. the artifact hook's
 		// context-window threshold) can read ContextWindow() without
@@ -2948,8 +2951,25 @@ func (s *AgentServer) updateTitle(ctx context.Context, sessionID openacp.Session
 		info.Title = title
 		if err := s.Runtime.Save(ctx, *info); err != nil {
 			slog.Warn("session meta save failed", "error", err)
+		} else {
+			s.logTitle(ctx, sessionID, title)
 		}
 	}
+}
+
+// logTitle records a session.title audit event so a trace replay can
+// reconstruct what the session was called and when. No-op without a
+// trace logger (the EventLogger is a session-trace sink in the server
+// wiring).
+func (s *AgentServer) logTitle(ctx context.Context, sessionID openacp.SessionId, title string) {
+	if s.Deps.EventLogger == nil {
+		return
+	}
+	_ = s.Deps.EventLogger.Append(ctx, eventbus.Event{
+		SessionID: string(sessionID),
+		Type:      eventbus.EventSessionTitle,
+		Payload:   title,
+	})
 }
 
 // generateTitle calls the LLM to produce a concise session title from the
@@ -3643,6 +3663,7 @@ func (s *AgentServer) renameSession(ctx context.Context, sid openacp.SessionId, 
 	if err := s.Runtime.Save(ctx, *info); err != nil {
 		return err
 	}
+	s.logTitle(ctx, sid, title)
 	// Notify the client of the title change.
 	if s.updateSender != nil {
 		s.updateSender.SendSessionUpdate(sid, openacp.SessionUpdate{

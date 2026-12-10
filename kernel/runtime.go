@@ -145,6 +145,17 @@ type Runtime struct {
 	execution      execution.Runtime
 	context        ctxpkg.Runtime
 	state          *ctxpkg.RuntimeState
+
+	// lastDynamicHash is the SHA-256 of the last logged dynamic prompt
+	// block (system.prompt trace event): turns whose rebuilt dynamic
+	// context is byte-identical to the previous one are not re-logged.
+	// Per-Process, not per-session — run_id joins disambiguate.
+	lastDynamicHash string
+
+	// lastToolsHash is the SHA-256 of the last logged tools.snapshot:
+	// turns whose tool set is byte-identical are not re-logged. Same
+	// per-process scope and rationale as lastDynamicHash.
+	lastToolsHash string
 }
 
 // SubAgentRegistry returns the session's child registry, or nil when no

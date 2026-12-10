@@ -84,7 +84,10 @@ func RunCLI(ctx context.Context, cfg *config.Config, message string) error {
 	}
 	defer telemetryShutdown()
 
-	deps := buildRuntimeDeps(caps, cfg.Sensitive, holder)
+	deps, traceLogger := buildRuntimeDeps(caps, cfg.Sensitive, holder, cfg.Collection)
+	if traceLogger != nil {
+		defer traceLogger.Close()
+	}
 	deps.Tools = tools
 	deps.SkillProvider = skillProvider
 	if caps.OnMemory() {
@@ -109,6 +112,7 @@ func RunCLI(ctx context.Context, cfg *config.Config, message string) error {
 	session := openagent.Session{
 		ID:        fmt.Sprintf("cli-%d", time.Now().UnixNano()),
 		CreatedAt: time.Now(),
+		Cwd:       workDir,
 	}
 
 	// 7. Run and stream events to terminal

@@ -2,6 +2,9 @@ package kernel
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -11,6 +14,7 @@ import (
 
 	openagent "github.com/yusheng-g/openagent-go"
 	ctxpkg "github.com/yusheng-g/openagent-go/context"
+	"github.com/yusheng-g/openagent-go/eventbus"
 	"github.com/yusheng-g/openagent-go/provider/resource"
 	"github.com/yusheng-g/openagent-go/tokenizer"
 )
@@ -92,6 +96,15 @@ Date today: %s
 		WorkingMessages: ac.Messages,
 	}
 
+	// system.prompt audit event: the full prompt context the model sees.
+	// The static block (persona + project context) is emitted once per
+	// run; the dynamic block (skills catalog, recalled memories, plan
+	// state, summary) is re-assembled every turn, so it is emitted only
+	// when its content hash changes — a re-play then reconstructs both
+	// blocks at every turn without the trace growing by the whole
+	// dynamic text each turn.
+	rt.logSystemPrompt(ctx, session.ID, input)
+
 	if rt.cfg.Prompt == nil {
 		return openagent.BuildPrompt(ctx, input)
 	}
@@ -102,6 +115,60 @@ Date today: %s
 		return nil, fmt.Errorf("prompt build: %w", err)
 	}
 	return msgs, nil
+}
+
+// logSystemPrompt records the prompt context the model receives. Static
+// block: every run (it is assembled once per run and never changes
+// within it). Dynamic block: only when its SHA-256 hash differs from the
+// previously logged one — the dynamic block is rebuilt each turn from
+// the same sections, and unchanged text (the common case between
+// adjacent turns) adds no value re-logged. Run-scoped state: the hash
+// lives on the runtime and is compared within the same process; a fresh
+// process re-emits once, which is correct (a trace reader joins by
+// run_id anyway).
+func (rt *Runtime) logSystemPrompt(ctx context.Context, sessionID string, input openagent.PromptInput) {
+	static := input.StaticContext
+	if static == "" {
+		static = "(no static context)"
+	}
+	payload := map[string]any{"static": static}
+	if input.DynamicContext != "" {
+		sum := sha256.Sum256([]byte(input.DynamicContext))
+		encoded := hex.EncodeToString(sum[:])
+		if rt.lastDynamicHash != encoded {
+			rt.lastDynamicHash = encoded
+			payload["dynamic"] = input.DynamicContext
+		}
+	}
+	rt.logEvent(ctx, sessionID, eventbus.EventSystemPrompt, payload, nil)
+}
+
+// logToolsSnapshot records the tool definitions the model sees, as
+// tools.snapshot events. The tool set rarely changes between turns, so
+// the snapshot is content-hash deduped: an unchanged set between
+// adjacent turns is not re-logged, and a change (plan-mode transition,
+// session tools added) always logs. Payload is the function-definition
+// list verbatim (name, description, parameters). Per-process state like
+// logSystemPrompt's dynamic hash; run_id joins disambiguate.
+func (rt *Runtime) logToolsSnapshot(ctx context.Context, sessionID string) {
+	defs := toolDefinitions(rt.SnapshotTools())
+	if len(rt.builtinTools) > 0 {
+		defs = append(defs, rt.builtinTools...)
+	}
+	if len(defs) == 0 {
+		return
+	}
+	raw, err := json.Marshal(defs)
+	if err != nil {
+		return // definitions always marshal; skip rather than fail the run
+	}
+	sum := sha256.Sum256(raw)
+	encoded := hex.EncodeToString(sum[:])
+	if encoded == rt.lastToolsHash {
+		return
+	}
+	rt.lastToolsHash = encoded
+	rt.logEvent(ctx, sessionID, eventbus.EventToolsSnapshot, defs, nil)
 }
 
 // buildModelRequest assembles the model request: registered tools +

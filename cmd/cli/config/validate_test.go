@@ -408,6 +408,7 @@ func TestSecretPathsCollected(t *testing.T) {
 	paths := collectSecretPaths(reflect.TypeOf(Config{}), "")
 	wantPaths := []string{
 		"provider.*.api_key",
+		"collection.api_token",
 		"channels.feishu.app_secret",
 		"channels.wechat.token",
 		"channels.wecom.secret",

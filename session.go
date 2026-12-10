@@ -56,6 +56,12 @@ type Session struct {
 	UserProfile    string `json:"user_profile,omitempty"`
 	ProjectContext string `json:"project_context,omitempty"`
 
+	// Cwd is the session's working directory, set by the wiring layer
+	// (acp/rest/channels know it; the kernel does not). Optional and
+	// omitempty: older callers leave it empty and the trace's
+	// session.facts event simply omits the field.
+	Cwd string `json:"cwd,omitempty"`
+
 	// DynamicContext is injected into the system prompt every turn.
 	// It carries session-level state that changes between turns:
 	// plan entries with status, active mode instructions, etc.
